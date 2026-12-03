@@ -150,3 +150,8 @@ async def list_orders(status: OrderStatus | None = None) -> list[OrderRow]:
             stmt = stmt.where(OrderRow.status == status)
         res = await s.execute(stmt)
         return list(res.scalars())
+
+async def list_restaurants() -> list[RestaurantRow]:
+    async with SessionLocal() as s:
+        res = await s.execute(select(RestaurantRow).order_by(RestaurantRow.id))
+        return list(res.scalars())
