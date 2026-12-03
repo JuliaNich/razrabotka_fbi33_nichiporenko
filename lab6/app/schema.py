@@ -7,6 +7,9 @@ from graphql import GraphQLError
 
 from app import db, services
 
+from strawberry.dataloader import DataLoader
+from strawberry.types import Info
+
 log = logging.getLogger(__name__)
 
 OrderStatus = strawberry.enum(db.OrderStatus)
@@ -40,6 +43,28 @@ async def call(operation):
         log.exception("Ошибка при выполнении операции")
         raise GraphQLError("Internal error", extensions={"code": "INTERNAL_ERROR"})
 
+async def load_restaurants(ids: list[int]) -> list[db.RestaurantRow | None]:
+    found = await db.get_restaurants(ids)
+    return [found.get(i) for i in ids]
+
+
+async def load_dishes(ids: list[int]) -> list[db.DishRow | None]:
+    found = await db.get_dishes(ids)
+    return [found.get(i) for i in ids]
+
+
+async def load_items(order_ids: list[int]) -> list[list[db.OrderItemRow]]:
+    found = await db.get_items_by_orders(order_ids)
+    return [found.get(i, []) for i in order_ids]
+
+
+async def get_context() -> dict:
+    # вызывается на каждый GraphQL-запрос, поэтому загрузчики новые
+    return {
+        "restaurants": DataLoader(load_fn=load_restaurants),
+        "dishes": DataLoader(load_fn=load_dishes),
+        "items": DataLoader(load_fn=load_items),
+    }
 
 # типы 
 
@@ -50,7 +75,7 @@ class Restaurant:
     address: str
 
     @strawberry.field
-    async def dishes(self) -> list["Dish"]:
+    async def dishes(self) -> list["Dish"]:       
         rows = await db.list_dishes(int(self.id))
         return [to_dish(r) for r in rows]
 
@@ -63,8 +88,8 @@ class Dish:
     restaurant_id: strawberry.Private[int]
 
     @strawberry.field
-    async def restaurant(self) -> Restaurant:
-        row = await db.get_restaurant(self.restaurant_id)
+    async def restaurant(self, info: Info) -> Restaurant:      
+        row = await info.context["restaurants"].load(self.restaurant_id)
         return to_restaurant(row)
 
 
@@ -79,8 +104,8 @@ class OrderItem:
         return self.price * self.quantity
 
     @strawberry.field
-    async def dish(self) -> Dish:
-        row = await db.get_dish(self.dish_id)
+    async def dish(self, info: Info) -> Dish:                  
+        row = await info.context["dishes"].load(self.dish_id)
         return to_dish(row)
 
 
@@ -96,15 +121,14 @@ class Order:
     restaurant_id: strawberry.Private[int]
 
     @strawberry.field
-    async def restaurant(self) -> Restaurant:
-        row = await db.get_restaurant(self.restaurant_id)
+    async def restaurant(self, info: Info) -> Restaurant:      
+        row = await info.context["restaurants"].load(self.restaurant_id)
         return to_restaurant(row)
 
     @strawberry.field
-    async def items(self) -> list[OrderItem]:
-        rows = await db.get_items(int(self.id))
+    async def items(self, info: Info) -> list[OrderItem]:      
+        rows = await info.context["items"].load(int(self.id))
         return [to_item(r) for r in rows]
-
 
 # преобразование строк БД в типы схемы 
 
