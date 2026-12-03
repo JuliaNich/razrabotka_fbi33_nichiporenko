@@ -5,7 +5,9 @@ from decimal import Decimal
 import strawberry
 from graphql import GraphQLError
 
-from app import db, services
+from typing import AsyncGenerator
+
+from app import db, events, services   
 
 from strawberry.dataloader import DataLoader
 from strawberry.types import Info
@@ -233,5 +235,36 @@ class Mutation:
     async def cancel_order(self, id: strawberry.ID, reason: str) -> Order | None:
         return to_order(await call(services.cancel(parse_id(id), reason)))
 
+FINAL_STATES = {db.OrderStatus.DELIVERED, db.OrderStatus.CANCELLED}
 
-schema = strawberry.Schema(query=Query, mutation=Mutation)
+
+@strawberry.type
+class Subscription:
+    @strawberry.subscription
+    async def order_status_changed(
+        self, order_id: strawberry.ID
+    ) -> AsyncGenerator[Order, None]:
+        oid = parse_id(order_id)
+        # очередь регистрируем ДО чтения текущего состояния,
+        # иначе событие между чтением и регистрацией потеряется
+        queue = events.subscribe(oid)
+        try:
+            row = await db.get_order(oid)
+            if row is None:
+                raise GraphQLError(
+                    f"Заказ {oid} не найден",
+                    extensions={"code": "NOT_FOUND"},
+                )
+            yield to_order(row)  # текущее состояние сразу при подключении
+            status = row.status
+            while status not in FINAL_STATES:
+                event = await queue.get()
+                status = event.status  # состояние берём из события, не из БД
+                fresh = await db.get_order(oid)
+                order = to_order(fresh)
+                order.status = status
+                yield order
+        finally:
+            events.unsubscribe(oid, queue)
+
+schema = strawberry.Schema(query=Query, mutation=Mutation, subscription=Subscription)
